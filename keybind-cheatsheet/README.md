@@ -88,7 +88,7 @@ native color picking, clipboard paste, and reset actions.
 
 | Compositor | Default | Parsing |
 | --- | --- | --- |
-| Mango | `~/.config/mango/config.conf`, falling back to `~/.config/mango/config.toml` | `.conf` `bind`, `axisbind`, `mousebind`, `gesturebind`, `switchbind`, `source`, and `source-optional`; TOML `[global]`, `[var]`, `[bind.*]`, `[mousebind.*]`, `[axisbind.*]`, `[gesturebind.*]`, `[switchbind.*]`, table flag suffixes, and `source`/`source_optional` arrays |
+| Mango | `~/.config/mango/config.conf`, falling back to `~/.config/mango/config.toml` | `.conf` `bind` and flagged `bind*` forms, `axisbind`, `mousebind`, `gesturebind`, `switchbind`, `source`, `source-optional`, and `source_optional`; TOML `[global]`, `[var]`, `[bind.*]`, `[mousebind.*]`, `[axisbind.*]`, `[gesturebind.*]`, `[switchbind.*]`, table flag suffixes, and `source`/`source_optional` arrays |
 | Hyprland classic | `~/.config/hypr/hyprland.conf` | `bind*` directives, variables, and recursive `source` paths |
 | Hyprland Lua | `~/.config/hypr/hyprland.lua` | Live `hyprctl binds -j` data plus category and description scanning through `require()` files |
 | Niri | `~/.config/niri/config.kdl` | KDL `binds` blocks, action categorization, and recursive `include` paths; a key bound more than once shows only the bind niri uses |

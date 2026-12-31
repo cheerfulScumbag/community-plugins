@@ -779,7 +779,7 @@ local function processMangoLine(state, rawLine)
   if line == "" then return end
   local context = state.context
   if startsWith(line, "source") then
-    local optionalPath = line:match("^source%-optional%s*=%s*(.-)%s*$")
+    local optionalPath = line:match("^source[%-_]optional%s*=%s*(.-)%s*$")
     local sourcePath = line:match("^source%s*=%s*(.-)%s*$")
     if optionalPath ~= nil then
       table.insert(state.includes, { path = optionalPath, optional = true })
@@ -796,9 +796,15 @@ local function processMangoLine(state, rawLine)
     end
   elseif state.hasBindings and line:find("bind", 1, true) ~= nil then
     local clean, description = extractTrailingDescription(line)
-    local directive, body = clean:match("^([%a]*bind)%s*=%s*(.*)$")
+    local directive, body = clean:match("^(bind[slrpcn]*)%s*=%s*(.*)$")
+    if directive == nil then
+      directive, body = clean:match("^([%a]*bind)%s*=%s*(.*)$")
+    end
     if directive ~= nil then
       directive = lower(directive)
+      if directive ~= "bind" and directive:match("^bind[slrpcn]+$") ~= nil then
+        directive = "bind"
+      end
       local maximum = directive == "gesturebind" and 5 or (directive == "switchbind" and 3 or 4)
       local fields = splitCsv(body, maximum)
       local modifiers = {}
