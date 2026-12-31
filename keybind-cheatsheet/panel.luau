@@ -40,6 +40,7 @@ local invalidateBindingCaches -- defined below, called from the state watcher ab
 -- panel stays interactive throughout.
 local RENDER_FIRST = 24
 local RENDER_STEP = 40
+local RENDER_SLICE_SECONDS = 0.004
 local renderLimit = RENDER_FIRST
 local renderedRows = 0
 local renderTruncated = false
@@ -553,10 +554,12 @@ end
 -- per binding id and dropped whenever the data behind them changes.
 local haystackCache = {}
 local categoryCache = {}
+local visibleGroupsCache = nil
 
 invalidateBindingCaches = function()
   haystackCache = {}
   categoryCache = {}
+  visibleGroupsCache = nil
   if invalidateRowCache ~= nil then invalidateRowCache() end
 end
 
@@ -728,6 +731,7 @@ local function mergeSequential(list)
 end
 
 local function visibleGroups()
+  if visibleGroupsCache ~= nil then return visibleGroupsCache end
   local showUndescribed = noctalia.getConfig("show_undescribed") ~= false
   local managing = view == "edit"
   local mergeRuns = noctalia.getConfig("merge_sequential") ~= false and not managing
@@ -771,6 +775,7 @@ local function visibleGroups()
     return a.sourceOrder < b.sourceOrder
   end)
   for index, group in ipairs(groups) do group.order = index end
+  visibleGroupsCache = groups
   return groups
 end
 
@@ -833,10 +838,11 @@ local function bindingRow(binding, occurrence)
   local cacheKey = binding.id .. "#" .. occurrence .. "|" .. (hidden and "h" or "-")
     .. "|" .. view .. "|" .. (editingId == (binding.id .. "#" .. occurrence) and "e" or "-")
     .. "|" .. formatKey(binding.key)
+    .. "|" .. (noctalia.getConfig("show_actions") ~= false and "a" or "-")
     .. "|" .. (preferences.descriptions[binding.id] or "")
   local cached = rowCache[cacheKey]
   if cached ~= nil then
-    return cached
+    return cached, true
   end
   local contentOpacity = bindingContentOpacity(hidden)
   local pills = {}
@@ -910,30 +916,45 @@ local function bindingRow(binding, occurrence)
   end
   local node = ui.row({ key = identity, gap = 6, align = "center", paddingV = 0 }, row)
   rowCache[cacheKey] = node
-  return node
+  return node, false
 end
 
-local function categoryNode(group)
-  local children = {
-    ui.label({ text = string.upper(group.name), color = "primary", fontSize = 14, fontWeight = "bold" }),
-    ui.separator({ color = "outline_variant", thickness = 1, spacing = 1 }),
-  }
+local function categoryNode(group, sliceStarted)
+  if renderedRows >= renderLimit then
+    renderTruncated = true
+    return nil
+  end
+  local rows = {}
   local occurrences = {}
+  local builtNew = false
   for _, binding in ipairs(group.bindings) do
     if renderedRows >= renderLimit then
       renderTruncated = true
       break
     end
+    if builtNew and os.clock() - sliceStarted >= RENDER_SLICE_SECONDS then
+      renderTruncated = true
+      break
+    end
     renderedRows += 1
     occurrences[binding.id] = (occurrences[binding.id] or 0) + 1
-    table.insert(children, bindingRow(binding, occurrences[binding.id]))
+    local row, cached = bindingRow(binding, occurrences[binding.id])
+    table.insert(rows, row)
+    if not cached then builtNew = true end
   end
+  if #rows == 0 then return nil end
+  local children = {
+    ui.label({ text = string.upper(group.name), color = "primary", fontSize = 14, fontWeight = "bold" }),
+    ui.separator({ color = "outline_variant", thickness = 1, spacing = 1 }),
+  }
+  for _, row in ipairs(rows) do table.insert(children, row) end
   return ui.column({ key = "category-" .. group.name, gap = 1, paddingV = 3, align = "stretch" }, children)
 end
 
 local function bindingsBody()
   renderedRows = 0
   renderTruncated = false
+  local sliceStarted = os.clock()
   local groups = visibleGroups()
   if #groups == 0 then
     return ui.column({ flexGrow = 1, align = "center", justify = "center" }, {
@@ -945,8 +966,16 @@ local function bindingsBody()
   local columnNodes = {}
   for index, column in ipairs(columns) do
     local categoryNodes = {}
-    for _, group in ipairs(column.groups) do table.insert(categoryNodes, categoryNode(group)) end
-    table.insert(columnNodes, ui.column({ key = "column-" .. index, flexGrow = 1, gap = 8, align = "stretch" }, categoryNodes))
+    if not renderTruncated then
+      for _, group in ipairs(column.groups) do
+        if renderTruncated then break end
+        local node = categoryNode(group, sliceStarted)
+        if node ~= nil then table.insert(categoryNodes, node) end
+      end
+    end
+    if #categoryNodes > 0 then
+      table.insert(columnNodes, ui.column({ key = "column-" .. index, flexGrow = 1, gap = 8, align = "stretch" }, categoryNodes))
+    end
   end
   return ui.scroll({ flexGrow = 1, gap = 0 }, {
     ui.row({ key = "binding-columns", gap = 22, align = "stretch" }, columnNodes),
@@ -1007,12 +1036,14 @@ local function renderHeader()
     view = view == "edit" and "bindings" or "edit"
     editingId = nil
     editDraft = ""
+    visibleGroupsCache = nil
     render()
   end)
   local appearance = callback("appearance", function()
     view = view == "appearance" and "bindings" or "appearance"
     editingId = nil
     editDraft = ""
+    visibleGroupsCache = nil
     render()
   end)
   local title = tr("title")
@@ -1030,11 +1061,13 @@ local function renderHeader()
     local searchChanged = callback("search", function(value)
       query = value
       editingId = nil
+      visibleGroupsCache = nil
       render()
     end)
     local clearSearch = callback("clearSearch", function()
       query = ""
       searchRevision += 1
+      visibleGroupsCache = nil
       render()
     end)
     -- The panel is opened to look something up, so typing goes straight to the
@@ -1066,6 +1099,7 @@ render = function(keepLimit)
   if not keepLimit then
     renderLimit = RENDER_FIRST
   end
+  renderTruncated = false
   if not panelOpen then return end
   resetCallbacks()
   local contentState = "bindings"
@@ -1119,6 +1153,7 @@ local function releasePanelState(clearModel)
   editDraft = ""
   panelSteps = {}
   fillQueued = false
+  visibleGroupsCache = nil
   resetCallbacks()
   if clearModel then
     bindings = {}
@@ -1158,7 +1193,7 @@ scheduleFill = function()
   schedulePanelStep(function()
     fillQueued = false
     if not panelOpen or not renderTruncated then return end
-    renderLimit += RENDER_STEP
+    renderLimit = renderedRows + RENDER_STEP
     render(true)
   end)
 end
@@ -1171,6 +1206,7 @@ function onOpen(_context)
   searchRevision += 1
   editingId = nil
   editDraft = ""
+  visibleGroupsCache = nil
   -- Reading the preferences JSON and re-applying the snapshot are each
   -- expensive enough that doing both plus a render inside onOpen exceeds
   -- the CPU budget; they run as their own steps, and the panel draws
@@ -1194,6 +1230,7 @@ function onExit(_signal)
 end
 
 function onConfigChanged()
+  invalidateBindingCaches()
   if panelOpen then render() end
 end
 
