@@ -640,105 +640,148 @@ local function addMangoTomlBinding(state, directive, chord, action, lineNumber)
   })
 end
 
-local function parseMangoTomlContent(content, sourceFile, context)
-  local state = {
-    context = context,
-    sourceFile = sourceFile,
-    category = "",
-  }
-  local includes = {}
-  local sectionKind = "global"
-  local sectionDirective = nil
-  local pendingKind = nil
-  local pendingDirective = nil
-  local pendingKey = nil
-  local pendingValue = nil
-  local pendingLine = 0
-  local lineNumber = 0
+local function addMangoTomlInclude(state, rawPath, optional)
+  local path = trim(rawPath)
+  if path == "" then return end
+  table.insert(state.includes, {
+    path = expandHyprVariables(path, state.context.variables),
+    optional = optional == true,
+  })
+end
 
-  local function addInclude(rawPath, optional)
-    local path = trim(rawPath)
-    if path == "" then return end
-    table.insert(includes, {
-      path = expandHyprVariables(path, context.variables),
-      optional = optional == true,
-    })
-  end
-
-  local function handleAssignment(kind, directive, rawKey, rawValue, line)
-    local key = trim(mangoTomlDecodeString(rawKey))
-    local value = trim(rawValue)
-    if kind == "global" then
-      if key == "source" or key == "source_optional" then
-        local optional = key == "source_optional"
-        if value:sub(1, 1) == "[" and value:sub(-1) == "]" then
-          for _, element in ipairs(mangoTomlSplitTopLevel(value:sub(2, -2), ",")) do
-            if element ~= "" then addInclude(mangoTomlDecodeString(element), optional) end
-          end
-        else
-          addInclude(mangoTomlDecodeString(value), optional)
-        end
-      end
-    elseif kind == "var" then
-      context.variables[key] = mangoTomlDecodeString(value)
-    elseif kind == "bind" and directive ~= nil then
-      local actions = {}
+local function handleMangoTomlAssignment(state, kind, directive, rawKey, rawValue, line)
+  local context = state.context
+  local key = trim(mangoTomlDecodeString(rawKey))
+  local value = trim(rawValue)
+  if kind == "global" then
+    if key == "source" or key == "source_optional" then
+      local optional = key == "source_optional"
       if value:sub(1, 1) == "[" and value:sub(-1) == "]" then
         for _, element in ipairs(mangoTomlSplitTopLevel(value:sub(2, -2), ",")) do
-          if element ~= "" then table.insert(actions, mangoTomlDecodeString(element)) end
+          if element ~= "" then addMangoTomlInclude(state, mangoTomlDecodeString(element), optional) end
         end
       else
-        table.insert(actions, mangoTomlDecodeString(value))
-      end
-      for _, action in ipairs(actions) do
-        addMangoTomlBinding(state, directive, key, action, line)
+        addMangoTomlInclude(state, mangoTomlDecodeString(value), optional)
       end
     end
-  end
-
-  for rawLine in (content .. "\n"):gmatch("(.-)\r?\n") do
-    lineNumber += 1
-    local rawTrim = trim(rawLine)
-    if pendingKey ~= nil then
-      local continuation = trim(mangoTomlStripComment(rawLine))
-      pendingValue = pendingValue .. "\n" .. continuation
-      if mangoTomlValueComplete(pendingValue) then
-        handleAssignment(pendingKind, pendingDirective, pendingKey, trim(pendingValue), pendingLine)
-        pendingKind = nil
-        pendingDirective = nil
-        pendingKey = nil
-        pendingValue = nil
+  elseif kind == "var" then
+    context.variables[key] = mangoTomlDecodeString(value)
+  elseif kind == "bind" and directive ~= nil then
+    local actions = {}
+    if value:sub(1, 1) == "[" and value:sub(-1) == "]" then
+      for _, element in ipairs(mangoTomlSplitTopLevel(value:sub(2, -2), ",")) do
+        if element ~= "" then table.insert(actions, mangoTomlDecodeString(element)) end
       end
-    elseif rawTrim:sub(1, 1) == "#" then
-      local heading = mangoCategoryFromComment(rawTrim)
-      if heading ~= nil then state.category = heading end
     else
-      local line = trim(mangoTomlStripComment(rawLine))
-      if line ~= "" then
-        local header = line:match("^%[([^%[%]]+)%]$")
-        if header ~= nil then
-          sectionKind, sectionDirective = mangoTomlSection(header)
-        elseif line:match("^%[%[") ~= nil then
-          sectionKind = "ignore"
-          sectionDirective = nil
-        else
-          local key, value = mangoTomlSplitAssignment(line)
-          if key ~= nil and value ~= nil and value ~= "" then
-            if mangoTomlValueComplete(value) then
-              handleAssignment(sectionKind, sectionDirective, key, value, lineNumber)
-            else
-              pendingKind = sectionKind
-              pendingDirective = sectionDirective
-              pendingKey = key
-              pendingValue = value
-              pendingLine = lineNumber
-            end
+      table.insert(actions, mangoTomlDecodeString(value))
+    end
+    for _, action in ipairs(actions) do
+      addMangoTomlBinding(state, directive, key, action, line)
+    end
+  end
+end
+
+local function newMangoTomlScanState(content, sourceFile, context)
+  return {
+    content = content,
+    sourceFile = sourceFile,
+    context = context,
+    category = "",
+    includes = {},
+    position = 1,
+    lineNumber = 0,
+    sectionKind = "global",
+    sectionDirective = nil,
+    pendingKind = nil,
+    pendingDirective = nil,
+    pendingKey = nil,
+    pendingValue = nil,
+    pendingLine = 0,
+    done = false,
+  }
+end
+
+local function processMangoTomlLine(state, rawLine)
+  state.lineNumber += 1
+  local rawTrim = trim(rawLine)
+  if state.pendingKey ~= nil then
+    local continuation = trim(mangoTomlStripComment(rawLine))
+    state.pendingValue = state.pendingValue .. "\n" .. continuation
+    if mangoTomlValueComplete(state.pendingValue) then
+      handleMangoTomlAssignment(state, state.pendingKind, state.pendingDirective, state.pendingKey, trim(state.pendingValue), state.pendingLine)
+      state.pendingKind = nil
+      state.pendingDirective = nil
+      state.pendingKey = nil
+      state.pendingValue = nil
+    end
+  elseif rawTrim:sub(1, 1) == "#" then
+    local heading = mangoCategoryFromComment(rawTrim)
+    if heading ~= nil then state.category = heading end
+  else
+    local line = trim(mangoTomlStripComment(rawLine))
+    if line ~= "" then
+      local header = line:match("^%[([^%[%]]+)%]$")
+      if header ~= nil then
+        state.sectionKind, state.sectionDirective = mangoTomlSection(header)
+      elseif line:match("^%[%[") ~= nil then
+        state.sectionKind = "ignore"
+        state.sectionDirective = nil
+      else
+        local key, value = mangoTomlSplitAssignment(line)
+        if key ~= nil and value ~= nil and value ~= "" then
+          if mangoTomlValueComplete(value) then
+            handleMangoTomlAssignment(state, state.sectionKind, state.sectionDirective, key, value, state.lineNumber)
+          else
+            state.pendingKind = state.sectionKind
+            state.pendingDirective = state.sectionDirective
+            state.pendingKey = key
+            state.pendingValue = value
+            state.pendingLine = state.lineNumber
           end
         end
       end
     end
   end
-  return includes
+end
+
+local function mangoTomlScanStep(state, budgetSeconds, maxLines)
+  if state.done then return true end
+  local started = budgetSeconds ~= nil and os.clock() or nil
+  local processed = 0
+  local content = state.content
+  while state.position <= #content do
+    local newline = content:find("\n", state.position, true)
+    local rawLine
+    if newline == nil then
+      rawLine = content:sub(state.position)
+      state.position = #content + 1
+    else
+      rawLine = content:sub(state.position, newline - 1)
+      state.position = newline + 1
+    end
+    if rawLine:sub(-1) == "\r" then
+      rawLine = rawLine:sub(1, -2)
+    end
+    processMangoTomlLine(state, rawLine)
+    processed += 1
+    if started ~= nil then
+      if state.position > #content then
+        state.done = true
+        return true
+      end
+      if processed >= maxLines or os.clock() - started >= budgetSeconds then
+        return false
+      end
+    end
+  end
+  state.done = true
+  return true
+end
+
+local function parseMangoTomlContent(content, sourceFile, context)
+  local state = newMangoTomlScanState(content, sourceFile, context)
+  mangoTomlScanStep(state, nil)
+  return state.includes
 end
 
 local function mangoConfigIsToml(sourceFile, content)
@@ -2759,8 +2802,7 @@ local function confQueueEntry(job, entry)
   end
   if job.kind == "mango" then
     if mangoConfigIsToml(file, content) then
-      local includes = parseMangoTomlContent(content, file, context)
-      job.lineScan = { done = true, includes = includes }
+      job.tomlScan = newMangoTomlScanState(content, file, context)
     else
       job.lineScan = newMangoScan(content, file, context)
     end
@@ -2771,11 +2813,11 @@ local function confQueueEntry(job, entry)
   job.depth = entry.depth
 end
 
-local function finishConfFile(job)
-  local includes = job.lineScan.includes
+local function finishConfFile(job, includes)
   local file = job.file
   local depth = job.depth
   job.lineScan = nil
+  job.tomlScan = nil
   for index = #includes, 1, -1 do
     local include = includes[index]
     table.insert(job.queue, {
@@ -2789,6 +2831,13 @@ end
 
 local function confParseStep(job)
   local context = job.context
+  if job.tomlScan ~= nil then
+    if mangoTomlScanStep(job.tomlScan, CONF_PARSE_SLICE_SECONDS, CONF_PARSE_MAX_LINES) then
+      finishConfFile(job, job.tomlScan.includes)
+    end
+    scheduleParseStep()
+    return
+  end
   if job.lineScan ~= nil then
     local done
     if job.kind == "mango" then
@@ -2797,7 +2846,7 @@ local function confParseStep(job)
       done = hyprConfScanStep(job.lineScan, CONF_PARSE_SLICE_SECONDS, CONF_PARSE_MAX_LINES)
     end
     if done then
-      finishConfFile(job)
+      finishConfFile(job, job.lineScan.includes)
     end
     scheduleParseStep()
     return
