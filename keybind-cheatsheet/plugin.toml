@@ -104,6 +104,13 @@ label_key = "settings.modifier_labels.label"
 description_key = "settings.modifier_labels.description"
 default = {}
 
+[[setting]]
+key = "key_labels"
+type = "string_map"
+label_key = "settings.key_labels.label"
+description_key = "settings.key_labels.description"
+default = {}
+
 [[panel]]
 id = "cheatsheet"
 entry = "panel.luau"
